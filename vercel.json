@@ -1,0 +1,20 @@
+{
+  "rewrites": [
+    {
+      "source": "/.well-known/oauth-protected-resource/api/mcp",
+      "destination": "/api/oauth?route=resource"
+    },
+    {
+      "source": "/.well-known/oauth-protected-resource",
+      "destination": "/api/oauth?route=resource"
+    },
+    {
+      "source": "/.well-known/oauth-authorization-server",
+      "destination": "/api/oauth?route=metadata"
+    },
+    {
+      "source": "/api/auth/:action",
+      "destination": "/api/oauth?route=:action"
+    }
+  ]
+}
