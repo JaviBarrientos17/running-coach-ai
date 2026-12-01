@@ -42,11 +42,12 @@ export async function remove(kind: string, id: string) {
 export function resourceValid(resource: unknown) {
   return resource === undefined || resource === RESOURCE;
 }
-export async function issueTokens(grant: Pick<Grant,"clientId"|"resource"|"scope">, family = random()) {
+export async function issueTokens(grant: Pick<Grant,"clientId"|"resource"|"scope">, existingFamily?: string) {
+  const family = existingFamily ?? random();
   const access = random(), refresh = random();
   const base = {clientId: grant.clientId, resource: grant.resource, scope: grant.scope, subject: OWNER, family};
   const now = Math.floor(Date.now()/1000);
-  await put("family", family, OWNER, REFRESH_TTL);
+  if (!existingFamily) await put("family", family, {subject: OWNER}, REFRESH_TTL);
   await put("access", access, {...base, exp: now + ACCESS_TTL}, ACCESS_TTL);
   await put("refresh", refresh, {...base, exp: now + REFRESH_TTL}, REFRESH_TTL);
   return {access_token: access, token_type: "Bearer", expires_in: ACCESS_TTL, refresh_token: refresh, scope: SCOPE};
@@ -57,7 +58,7 @@ export function validSession(s: Session|null): s is Session {
 export async function activeSession(kind: "access"|"refresh", token: unknown) {
   if (!validOpaque(token)) return null;
   const s = await get<Session>(kind, token);
-  if (!validSession(s) || await get<string>("family",s.family) !== OWNER) return null;
+  if (!validSession(s) || (await get<{subject:string}>("family",s.family))?.subject !== OWNER) return null;
   return s;
 }
 export function unauthorized(res: any) {
