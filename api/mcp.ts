@@ -96,7 +96,21 @@ export default async function handler(req:any,res:any){
    }catch(e){
     diagnostic=e instanceof GarminError?{stage:e.stage,code:e.code,...(e.status?{status:e.status}:{})}:{stage:"check",code:"rate_limit_or_internal_error"};
    }
-   return result({mcp:true,redis,garminToken,garminData,diagnostic,version:"0.3.0"});
+   const features:Record<string,{ok:boolean;status?:number;code?:string}>={};
+   if(garminData){
+    const end=shift(today(),-1),start=shift(end,-6);
+    const checks:[string,()=>Promise<unknown>][]=[
+     ["sleep",()=>read("/sleep-service/sleep/dailySleepSummariesByDate",{startDate:start,endDate:end})],
+     ["bodyBattery",()=>read("/wellness-service/wellness/bodyBattery/reports/daily",{startDate:end,endDate:end})],
+     ["hrvTrend",()=>read("/hrv-service/hrv/daily/"+start+"/"+end)],
+     ["vo2Max",()=>read("/metrics-service/metrics/maxmet/daily/"+start+"/"+end)],
+     ["heartRate",()=>read("/wellness-service/wellness/dailyHeartRate",{date:end})],
+     ["dailySummary",()=>read("/usersummary-service/v2/dailysummaries",{startDate:start,endDate:end})],
+     ["trainingHistory",()=>activities(read,start,end)]
+    ];
+    await Promise.all(checks.map(async([name,fn])=>{try{const data=await fn();features[name]={ok:true,...(data===null?{code:"no_data"}:{})};}catch(e){features[name]=e instanceof GarminError?{ok:false,code:e.code,...(e.status?{status:e.status}:{})}:{ok:false,code:"rate_limit_or_internal_error"};}}));
+   }
+   return result({mcp:true,redis,garminToken,garminData,diagnostic,features,version:"0.3.0"});
 
  });
  const transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true});
