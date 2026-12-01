@@ -6,16 +6,32 @@ import { getRedis } from "../lib/redis.js";
 import { z } from "zod";
 const base = "https://personal.connectapi.garmin.com";
 let token = "", expires = 0;
+class GarminError extends Error {
+ constructor(public stage: "token"|"data", public code: string, public status?: number) {
+  super("Garmin "+stage+": "+code+(status ? " (HTTP "+status+")" : ""));
+ }
+}
 async function authenticate() {
  if (token && Date.now() < expires) return token;
- const key = process.env.GARMIN_API_KEY;
- if (!key) throw Error("Garmin credentials not configured");
- const r = await fetch(base + "/personalapitoken-service/personal-api/personal-api-key/token", {method:"POST",headers:{Authorization:"ApiKey "+key},redirect:"error",signal:AbortSignal.timeout(15000)});
- if (!r.ok) throw Error("Garmin authentication failed: "+r.status);
- const data = await r.json();
- token = data.access_token ?? data.accessToken;
- if (typeof token !== "string" || !token) throw Error("Unexpected Garmin token response");
- expires = Date.now()+ 23*3600000;
+ const key = process.env.GARMIN_API_KEY?.trim();
+ if (!key) throw new GarminError("token","missing_api_key");
+ let r: Response;
+ try {
+  r=await fetch(base+"/personalapitoken-service/personal-api/personal-api-key/token",{
+   method:"POST",headers:{Authorization:"ApiKey "+key,Accept:"*/*"},redirect:"error",signal:AbortSignal.timeout(15000)
+  });
+ } catch(e) {throw new GarminError("token",e instanceof Error && (e.name==="TimeoutError" || e.name==="AbortError")?"timeout":"network_error");}
+ if(!r.ok) throw new GarminError("token","http_error",r.status);
+ let raw:string;
+ try{raw=(await r.text()).trim();}catch{throw new GarminError("token","response_read_error",r.status);}
+ if(!/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(raw))throw new GarminError("token","unexpected_token_format",r.status);
+ let exp:number;
+ try{
+  exp=JSON.parse(Buffer.from(raw.split(".")[1],"base64url").toString("utf8")).exp;
+  if(typeof exp!=="number"||!Number.isFinite(exp)||exp*1000<=Date.now())throw Error();
+ }catch{throw new GarminError("token","invalid_or_expired_jwt",r.status);}
+ token=raw;
+ expires=Math.min(exp*1000-60000,Date.now()+23*3600000);
  return token;
 }
 async function read(path:string, params:Record<string,string> = {}) {
@@ -23,10 +39,12 @@ async function read(path:string, params:Record<string,string> = {}) {
  const url = new URL(path,base);
  for(const [k,v] of Object.entries(params)) url.searchParams.set(k,v);
  for(let i=0;i<2;i++){
- const r=await fetch(url,{headers:{Authorization:"Bearer "+await authenticate()},redirect:"error",signal:AbortSignal.timeout(15000)});
+ const access=await authenticate();
+ let r:Response;
+ try{r=await fetch(url,{headers:{Authorization:"Bearer "+access,Accept:"application/json"},redirect:"error",signal:AbortSignal.timeout(15000)});}catch(e){throw new GarminError("data",e instanceof Error&&(e.name==="TimeoutError"||e.name==="AbortError")?"timeout":"network_error");}
  if(r.status===401 && i===0){token="";expires=0;continue;}
- if(!r.ok) throw Error("Garmin request failed: "+r.status);
- return r.json();
+ if(!r.ok) throw new GarminError("data","http_error",r.status);
+ try{const raw=await r.text();return raw?JSON.parse(raw):null;}catch{throw new GarminError("data","invalid_response",r.status);}
  }
  throw Error("Garmin authentication failed");
 }
@@ -43,17 +61,27 @@ export default async function handler(req:any,res:any){
    await enforceLimit("mcp",session.subject);
  } catch(e){if(!handleLimit(e,res))res.status(503).json({error:"temporarily_unavailable"});return;}
  if(req.method!=="POST"){res.setHeader("Allow","POST");res.status(405).end();return;}
- const s=new McpServer({name:"running-coach-ai",version:"0.2.0"});
+ const s=new McpServer({name:"running-coach-ai",version:"0.2.1"});
  s.tool("get_running_activities","Recent running activities",{limit:z.number().int().min(1).max(50).default(10)},async({limit})=>result(await read("/activitylist-service/activities/search/activities",{activityType:"running",start:"0",limit:String(limit)})));
  s.tool("get_activity_details","Activity details",{id:z.string().regex(/^\d+$/)},async({id})=>result(await read("/activity-service/activity/"+id)));
  s.tool("get_hrv","Daily HRV",{day:date},async({day})=>result(await read("/hrv-service/hrv/"+day)));
  s.tool("get_heart_rate_zones","Heart rate zones",{},async()=>result(await read("/biometric-service/heartRateZones/v2")));
- s.tool("get_daily_summary","Wellness daily summaries",{day:date},async({day})=>result(await read("/usersummary-service/v2/dailysummaries",{calendarDate:day})));
+ s.tool("get_daily_summary","Wellness daily summaries",{day:date},async({day})=>result(await read("/usersummary-service/v2/dailysummaries",{startDate:day,endDate:day})));
  s.tool("check_connection","Verify authenticated MCP, Redis and Garmin token exchange without exposing credentials",{},async()=>{
-   let redis=false,garmin=false;
+   let redis=false,garminToken=false,garminData=false;
+   let diagnostic: {stage:string;code:string;status?:number}|null=null;
    try{redis=(await getRedis().ping())==="PONG";}catch{}
-   try{await enforceLimit("garmin",OWNER);await authenticate();garmin=true;}catch{}
-   return result({mcp:true,redis,garminToken:garmin});
+   try{
+    await enforceLimit("garmin",OWNER);
+    await authenticate();
+    garminToken=true;
+    await read("/activitylist-service/activities/search/activities",{start:"0",limit:"1",activityType:"running"});
+    garminData=true;
+   }catch(e){
+    diagnostic=e instanceof GarminError?{stage:e.stage,code:e.code,...(e.status?{status:e.status}:{})}:{stage:"check",code:"rate_limit_or_internal_error"};
+   }
+   return result({mcp:true,redis,garminToken,garminData,diagnostic,version:"0.2.1"});
+
  });
  const transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true});
  try {await s.connect(transport);await transport.handleRequest(req,res,req.body);}
