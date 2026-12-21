@@ -1,4 +1,9 @@
 {
+  "git": {
+    "deploymentEnabled": {
+      "feat/mcp-claude-chatgpt": false
+    }
+  },
   "rewrites": [
     {
       "source": "/.well-known/oauth-protected-resource/api/mcp",

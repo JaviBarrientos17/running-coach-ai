@@ -1,4 +1,4 @@
-import { ISSUER, RESOURCE, METADATA, REDIRECT, CALLBACK, SCOPE, OWNER, random, hash, validOpaque, equal, pkce, put, get, take, remove, activeSession, issueTokens, resourceValid, type Client, type Grant, type Pending, type Session } from "../lib/oauth.js";
+import { ISSUER, RESOURCE, allowedClientRedirect, CALLBACK, SCOPE, OFFLINE_SCOPE, requestedScope, OWNER, random, hash, validOpaque, equal, pkce, put, get, take, remove, activeSession, issueTokens, resourceValid, type Client, type Grant, type Pending, type Session } from "../lib/oauth.js";
 import { enforceLimit, ipOf, handleLimit } from "../lib/ratelimit.js";
 const cookieName = "__Host-rc-oauth";
 const cookie = (v: string, seconds: number) => cookieName+"="+v+"; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age="+seconds;
@@ -13,7 +13,7 @@ const authorizationMetadata = {
   code_challenge_methods_supported: ["S256"],
   token_endpoint_auth_methods_supported: ["none","client_secret_basic","client_secret_post"],
   revocation_endpoint_auth_methods_supported: ["none","client_secret_basic","client_secret_post"],
-  scopes_supported: [SCOPE],
+  scopes_supported: [SCOPE, OFFLINE_SCOPE],
   authorization_response_iss_parameter_supported: true,
 };
 function error(res:any,status:number,name:string){return res.status(status).json({error:name});}
@@ -59,12 +59,13 @@ export default async function handler(req:any,res:any){
       await enforceLimit("registration",ipOf(req));
       const b=form(req);
       const method=b.token_endpoint_auth_method??"client_secret_basic";
-      if(!Array.isArray(b.redirect_uris)||b.redirect_uris.length!==1||b.redirect_uris[0]!==REDIRECT)return error(res,400,"invalid_redirect_uri");
+      const clientRedirect = Array.isArray(b.redirect_uris) && b.redirect_uris.length===1 ? b.redirect_uris[0] : undefined;
+      if(!allowedClientRedirect(clientRedirect))return error(res,400,"invalid_redirect_uri");
       if(!["none","client_secret_basic","client_secret_post"].includes(method))return error(res,400,"invalid_client_metadata");
       if(b.grant_types!==undefined&&(!Array.isArray(b.grant_types)||!b.grant_types.includes("authorization_code")||b.grant_types.some((x:unknown)=>x!=="authorization_code"&&x!=="refresh_token")))return error(res,400,"invalid_client_metadata");
       const id=random(), secret=method==="none"?undefined:random();
-      await put<Client>("client",id,{redirect:REDIRECT,method, ...(secret?{secretHash:hash(secret)}:{})});
-      return res.status(201).json({client_id:id,client_id_issued_at:Math.floor(Date.now()/1000),...(secret?{client_secret:secret,client_secret_expires_at:0}:{}),redirect_uris:[REDIRECT],token_endpoint_auth_method:method,grant_types:["authorization_code","refresh_token"],response_types:["code"],scope:SCOPE});
+      await put<Client>("client",id,{redirect:clientRedirect,method, ...(secret?{secretHash:hash(secret)}:{})});
+      return res.status(201).json({client_id:id,client_id_issued_at:Math.floor(Date.now()/1000),...(secret?{client_secret:secret,client_secret_expires_at:0}:{}),redirect_uris:[clientRedirect],token_endpoint_auth_method:method,grant_types:["authorization_code","refresh_token"],response_types:["code"],scope:SCOPE});
     }
     if(route==="authorize" && req.method==="GET"){
       await enforceLimit("login",ipOf(req));
@@ -75,7 +76,9 @@ export default async function handler(req:any,res:any){
       const grant:Grant={clientId:q.client_id,redirect:client.redirect,challenge:typeof q.code_challenge==="string"?q.code_challenge:"",resource:RESOURCE,scope:SCOPE,...(typeof q.state==="string"&&q.state.length<=1024?{state:q.state}:{})};
       if(q.state!==undefined&&grant.state===undefined)return error(res,400,"invalid_request");
       if(q.response_type!=="code" || q.code_challenge_method!=="S256" || !validOpaque(grant.challenge) || !resourceValid(q.resource))return callback(res,grant,{error:"invalid_request"});
-      if(q.scope!==undefined&&q.scope!==SCOPE)return callback(res,grant,{error:"invalid_scope"});
+      const scope=requestedScope(q.scope);
+      if(!scope)return callback(res,grant,{error:"invalid_scope"});
+      grant.scope=scope;
       if(!process.env.GITHUB_CLIENT_ID||!process.env.GITHUB_CLIENT_SECRET)return callback(res,grant,{error:"server_error"});
       const state=random(), browser=random();
       await put<Pending>("state",state,{...grant,cookieHash:hash(browser)},600);
@@ -126,11 +129,12 @@ export default async function handler(req:any,res:any){
         return res.json(await issueTokens(grant));
       }
       if(b.grant_type==="refresh_token"){
-        if(b.scope!==undefined&&b.scope!==SCOPE)return error(res,400,"invalid_scope");
         const session=await activeSession("refresh",b.refresh_token);
         if(!session||session.clientId!==id)return error(res,400,"invalid_grant");
+        const scope=b.scope===undefined?session.scope:requestedScope(b.scope);
+        if(!scope||(scope!==SCOPE&&scope!==session.scope))return error(res,400,"invalid_scope");
         if(!await take<Session>("refresh",b.refresh_token))return error(res,400,"invalid_grant");
-        return res.json(await issueTokens(session,session.family));
+        return res.json(await issueTokens({...session,scope},session.family));
       }
       return error(res,400,"unsupported_grant_type");
     }

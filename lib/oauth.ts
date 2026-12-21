@@ -4,9 +4,25 @@ import { getRedis } from "./redis.js";
 export const ISSUER = "https://running-coach-ai-blush.vercel.app";
 export const RESOURCE = ISSUER + "/api/mcp";
 export const METADATA = ISSUER + "/.well-known/oauth-protected-resource/api/mcp";
-export const REDIRECT = "https://chatgpt.com/connector_platform_oauth_redirect";
+// Exact HTTPS callbacks only. Existing ChatGPT client records remain valid.
+const CLIENT_REDIRECTS: ReadonlySet<string> = new Set([
+  "https://chatgpt.com/connector_platform_oauth_redirect",
+  "https://claude.ai/api/mcp/auth_callback",
+]);
+export function allowedClientRedirect(value: unknown): value is string {
+  return typeof value === "string" && CLIENT_REDIRECTS.has(value);
+}
 export const CALLBACK = ISSUER + "/api/auth/callback";
 export const SCOPE = "garmin:read";
+export const OFFLINE_SCOPE = "offline_access";
+const SCOPES = [SCOPE, OFFLINE_SCOPE].join(" ");
+export function requestedScope(value: unknown): string | null {
+  if (value === undefined) return SCOPE;
+  if (typeof value !== "string") return null;
+  const scopes = new Set(value.split(" "));
+  if (!scopes.has(SCOPE) || [...scopes].some(s => s !== SCOPE && s !== OFFLINE_SCOPE)) return null;
+  return scopes.has(OFFLINE_SCOPE) ? SCOPES : SCOPE;
+}
 export const OWNER = "44582104";
 export const ACCESS_TTL = 3600;
 const REFRESH_TTL = 30 * 86400;
@@ -50,10 +66,10 @@ export async function issueTokens(grant: Pick<Grant,"clientId"|"resource"|"scope
   if (!existingFamily) await put("family", family, {subject: OWNER}, REFRESH_TTL);
   await put("access", access, {...base, exp: now + ACCESS_TTL}, ACCESS_TTL);
   await put("refresh", refresh, {...base, exp: now + REFRESH_TTL}, REFRESH_TTL);
-  return {access_token: access, token_type: "Bearer", expires_in: ACCESS_TTL, refresh_token: refresh, scope: SCOPE};
+  return {access_token: access, token_type: "Bearer", expires_in: ACCESS_TTL, refresh_token: refresh, scope: grant.scope};
 }
 export function validSession(s: Session|null): s is Session {
-  return !!s && s.subject === OWNER && s.resource === RESOURCE && s.scope === SCOPE && s.exp > Math.floor(Date.now()/1000);
+  return !!s && s.subject === OWNER && s.resource === RESOURCE && (s.scope === SCOPE || s.scope === SCOPES) && s.exp > Math.floor(Date.now()/1000);
 }
 export async function activeSession(kind: "access"|"refresh", token: unknown) {
   if (!validOpaque(token)) return null;
