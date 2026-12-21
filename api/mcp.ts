@@ -59,7 +59,8 @@ export default async function handler(req:any,res:any){
    if(!bearer){await enforceLimit("anonymous",ipOf(req));return unauthorized(res);}
    const session=await activeSession("access",bearer);
    if(!session){await enforceLimit("anonymous",ipOf(req));return unauthorized(res);}
-   await enforceLimit("mcp",session.subject);
+   // One chat client exhausting its MCP quota must not lock out the other.
+   await enforceLimit("mcp",session.clientId);
  } catch(e){if(!handleLimit(e,res))res.status(503).json({error:"temporarily_unavailable"});return;}
  if(req.method!=="POST"){res.setHeader("Allow","POST");res.status(405).end();return;}
  const s=new McpServer({name:"running-coach-ai",version:"0.3.0"});

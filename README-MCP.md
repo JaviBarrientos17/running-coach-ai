@@ -1,3 +1,3 @@
-# Running Coach AI — MCP prototype
+# Running Coach AI — servidor MCP
 
-Private read-only server for Vercel. Set GARMIN_API_KEY and MCP_API_KEY as sensitive production variables; never commit them. Endpoint /api/mcp requires Authorization: Bearer <MCP_API_KEY>. No frontend. Garmin endpoints sourced from https://developer.garmin.com/gc-developer-program/personal/swagger-docs/ . Query parameters, response schema, live credentials, SDK build and ChatGPT external MCP authentication compatibility are not yet verified. Do not connect real data until these checks and Garmin terms review pass. Sleep, Body Battery, splits, weekly summaries and records still need implementation. The plugin is not yet linked.
+Consulta los [requisitos del servidor y los pasos para conectar Claude o ChatGPT](./README.md). El MCP remoto usa OAuth con GitHub y solo permite acceso al propietario; la clave de Garmin solo se configura como secreto del servidor.
